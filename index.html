@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#050914">
+<title>Pocket Cinema XR</title>
+<style>
+:root{color-scheme:dark;--cyan:#53d8ff;--panel:rgba(7,14,29,.92)}
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#030611;color:#eef7ff;font-family:system-ui,Arial}
+#view{position:fixed;inset:0;width:100%;height:100%;display:block}
+#top{position:fixed;top:env(safe-area-inset-top,8px);left:10px;right:10px;display:flex;justify-content:space-between;align-items:center;pointer-events:none}
+.brand{font-weight:800;letter-spacing:.12em;font-size:12px;text-shadow:0 2px 10px #000}
+#status{font-size:11px;color:#a8c8da;background:#071326bb;border:1px solid #28445c;border-radius:20px;padding:6px 10px}
+#panel{position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));max-height:48vh;overflow:auto;background:var(--panel);border:1px solid #24445e;border-radius:18px;padding:12px;backdrop-filter:blur(14px);transition:transform .25s}
+#panel.hidden{transform:translateY(calc(100% + 20px))}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:7px 0}
+button,.filelabel,select{background:#10243a;color:#eaf8ff;border:1px solid #315776;border-radius:11px;padding:10px 12px;font-weight:650;font-size:12px}
+button.primary{background:#087da5;border-color:#42c8f3}
+button:active{transform:scale(.98)}
+label{font-size:11px;color:#a9c4d7}
+input[type=range]{width:110px;accent-color:var(--cyan)}
+input[type=file]{display:none}
+.small{font-size:10px;color:#9db4c6;line-height:1.45}
+#hint{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);text-align:center;width:82%;pointer-events:none;text-shadow:0 2px 12px #000}
+#hint strong{font-size:20px}#hint div{font-size:12px;color:#b6d0df;margin-top:8px}
+#video{display:none}
+@media(min-width:700px){#panel{max-width:620px;left:50%;right:auto;width:calc(100% - 24px);transform:translateX(-50%)}#panel.hidden{transform:translate(-50%,calc(100% + 20px))}}
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<video id="video" playsinline loop muted></video>
+<div id="top"><div class="brand">POCKET CINEMA <span style="color:#53d8ff">XR</span></div><div id="status">Motion: not enabled</div></div>
+<div id="hint"><strong>Welcome to Pocket Cinema XR</strong><div>Load a movie, enable motion tracking, then enter Cardboard mode.</div></div>
+<div id="panel">
+ <div class="row">
+  <button class="primary" id="motion">Enable head tracking</button>
+  <button id="recenter">Recenter</button>
+  <button id="vr">Enter Cardboard mode</button>
+  <button id="hide">Hide controls</button>
+ </div>
+ <div class="row">
+  <label class="filelabel" for="movie">Choose movie from phone</label><input id="movie" type="file" accept="video/*">
+  <select id="theatre" aria-label="Cinema environment">
+   <option value="imax">IMAX blue cinema</option><option value="lux">Luxury cinema</option><option value="space">Space cinema</option><option value="midnight">Midnight cinema</option>
+  </select>
+  <button id="play">Play / Pause</button>
+ </div>
+ <div class="row">
+  <label>Screen size</label><input id="size" type="range" min=".65" max="1.35" step=".01" value="1">
+  <label>Curvature</label><input id="curve" type="range" min="0" max="1" step=".01" value=".35">
+  <label>Lens warp</label><input id="warp" type="range" min="0" max=".35" step=".01" value=".18">
+ </div>
+ <div class="row">
+  <label>Brightness</label><input id="bright" type="range" min=".5" max="1.5" step=".01" value="1">
+  <label>Head sensitivity</label><input id="sens" type="range" min=".3" max="2" step=".05" value="1">
+ </div>
+ <div class="small">Phase 1 preview: local video, cinema themes, gyroscope orientation, split-eye layout and adjustable optical warp. This is an experimental browser prototype, not yet a calibrated Cardboard viewer. Use a headset only after checking the image without it.</div>
+</div>
+<script>
+(() => {
+ const canvas=document.getElementById('view'), gl=canvas.getContext('webgl',{antialias:true,alpha:false});
+ const status=document.getElementById('status'), hint=document.getElementById('hint'), video=document.getElementById('video');
+ if(!gl){status.textContent='WebGL unavailable';hint.innerHTML='<strong>WebGL is unavailable</strong><div>Try Chrome with hardware acceleration enabled.</div>';return;}
+ const vs=`attribute vec2 p; varying vec2 uv; void main(){uv=(p+1.0)*.5;gl_Position=vec4(p,0.,1.);}`;
+ const fs=`precision mediump float; varying vec2 uv; uniform float eye,yaw,pitch,warp,screenSize,curve,brightness,theme; uniform sampler2D movieTex; uniform float hasMovie;
+ void main(){
+  vec2 q=(uv-.5)*2.; float r2=dot(q,q); q*=1.0+warp*r2;
+  q.x+=eye*.035; q.x+=yaw*.22; q.y+=pitch*.12;
+  vec3 c=vec3(.006,.012,.028);
+  if(theme<.5){c+=vec3(.008,.025,.06); float g=exp(-abs(q.y+.38)*3.);c+=vec3(.01,.08,.14)*g;}
+  else if(theme<1.5){c+=vec3(.08,.025,.018);c+=vec3(.08,.025,.01)*exp(-abs(q.y+.4)*3.);}
+  else if(theme<2.5){float stars=step(.992,fract(sin(dot(floor(q*120.),vec2(12.9898,78.233)))*43758.5453));c+=vec3(.16,.2,.36)*stars;}
+  else {c=vec3(.002,.003,.008);}
+  float s=screenSize; vec2 sp=vec2(q.x/s,(q.y-.10)/s);
+  float bend=curve*sp.x*sp.x*.10; float sy=sp.y+bend;
+  float inside=step(abs(sp.x),.78)*step(abs(sy),.43);
+  float edge=inside-step(abs(sp.x),.755)*step(abs(sy),.405);
+  vec3 screen=vec3(.012,.035,.065);
+  if(hasMovie>.5){vec2 tuv=vec2((sp.x/.78+.5), (sy/.43+.5)); screen=texture2D(movieTex,clamp(tuv,0.,1.)).rgb;}
+  else {float bars=step(.48,fract((sp.y+.43)*16.));screen+=vec3(.005,.018,.03)*bars;}
+  screen*=brightness;
+  c=mix(c,screen,inside);
+  c+=vec3(.12,.65,1.)*edge*.85;
+  float vign=1.-smoothstep(.75,1.5,length((uv-.5)*2.));c*=vign;
+  if(abs(q.x)>1.25||abs(q.y)>1.25)c=vec3(0.);
+  gl_FragColor=vec4(c,1.);
+ }`;
+ function shader(type,src){let s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s;}
+ let prog=gl.createProgram();gl.attachShader(prog,shader(gl.VERTEX_SHADER,vs));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,fs));gl.linkProgram(prog);
+ if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(prog));
+ gl.useProgram(prog);
+ let buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+ let p=gl.getAttribLocation(prog,'p');gl.enableVertexAttribArray(p);gl.vertexAttribPointer(p,2,gl.FLOAT,false,0,0);
+ const U=n=>gl.getUniformLocation(prog,n);
+ const uniforms={eye:U('eye'),yaw:U('yaw'),pitch:U('pitch'),warp:U('warp'),screenSize:U('screenSize'),curve:U('curve'),brightness:U('brightness'),theme:U('theme'),movie:U('movieTex'),hasMovie:U('hasMovie')};
+ const tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([10,20,30,255]));gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+ let yaw=0,pitch=0,zeroYaw=0,zeroPitch=0,motion=false,fullscreen=false,hasMovie=false;
+ let yawTarget=0,pitchTarget=0;
+ function resize(){let d=Math.min(devicePixelRatio||1,1.6);canvas.width=Math.floor(innerWidth*d);canvas.height=Math.floor(innerHeight*d);gl.viewport(0,0,canvas.width,canvas.height);}
+ addEventListener('resize',resize);resize();
+ function onOrientation(e){if(e.alpha==null)return; yawTarget=((e.alpha||0)*Math.PI/180-zeroYaw)*Number(document.getElementById('sens').value);pitchTarget=((e.beta||0)*Math.PI/180-zeroPitch)*Number(document.getElementById('sens').value);status.textContent='Motion: tracking';}
+ async function enableMotion(){
+  try{if(typeof DeviceOrientationEvent!=='undefined'&&typeof DeviceOrientationEvent.requestPermission==='function'){let r=await DeviceOrientationEvent.requestPermission();if(r!=='granted')throw Error('Motion permission denied');}
+   addEventListener('deviceorientation',onOrientation,true);motion=true;status.textContent='Motion: waiting for sensor';document.getElementById('motion').textContent='Head tracking enabled';
+  }catch(e){status.textContent='Motion unavailable';alert('Could not enable motion: '+e.message);}
+ }
+ document.getElementById('motion').onclick=enableMotion;
+ document.getElementById('recenter').onclick=()=>{zeroYaw=(window._alpha||0)*Math.PI/180;zeroPitch=(window._beta||0)*Math.PI/180;yawTarget=0;pitchTarget=0;};
+ // Keep last raw angles for recenter
+ const old=onOrientation;
+ function orientationWithStore(e){window._alpha=e.alpha||0;window._beta=e.beta||0;old(e);}
+ removeEventListener('deviceorientation',onOrientation,true);addEventListener('deviceorientation',orientationWithStore,true);
+ document.getElementById('vr').onclick=async()=>{try{if(!document.fullscreenElement)await document.documentElement.requestFullscreen();if(screen.orientation&&screen.orientation.lock)await screen.orientation.lock('landscape').catch(()=>{});fullscreen=true;}catch(e){alert('Fullscreen request was blocked. Rotate your phone to landscape.');}};
+ document.getElementById('hide').onclick=()=>document.getElementById('panel').classList.toggle('hidden');
+ document.getElementById('play').onclick=()=>{if(!video.src){alert('Choose a video first.');return;}if(video.paused)video.play();else video.pause();};
+ document.getElementById('movie').onchange=e=>{let f=e.target.files[0];if(!f)return;video.src=URL.createObjectURL(f);video.muted=false;video.play().then(()=>{hasMovie=true;hint.style.display='none';}).catch(()=>{hasMovie=true;hint.style.display='none';});};
+ const themes={imax:0,lux:1,space:2,midnight:3};
+ function draw(){
+  yaw+=(yawTarget-yaw)*.12;pitch+=(pitchTarget-pitch)*.12;
+  if(video.readyState>=2){gl.bindTexture(gl.TEXTURE_2D,tex);try{gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,video);hasMovie=true;}catch(e){}}
+  gl.useProgram(prog);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.uniform1i(uniforms.movie,0);
+  gl.uniform1f(uniforms.yaw,yaw);gl.uniform1f(uniforms.pitch,pitch);
+  gl.uniform1f(uniforms.warp,+document.getElementById('warp').value);
+  gl.uniform1f(uniforms.screenSize,+document.getElementById('size').value);
+  gl.uniform1f(uniforms.curve,+document.getElementById('curve').value);
+  gl.uniform1f(uniforms.brightness,+document.getElementById('bright').value);
+  gl.uniform1f(uniforms.theme,themes[document.getElementById('theatre').value]);
+  gl.uniform1f(uniforms.hasMovie,hasMovie?1:0);
+  let half=Math.floor(canvas.width/2);
+  gl.viewport(0,0,half,canvas.height);gl.uniform1f(uniforms.eye,-1);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+  gl.viewport(half,0,canvas.width-half,canvas.height);gl.uniform1f(uniforms.eye,1);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+  requestAnimationFrame(draw);
+ }
+ requestAnimationFrame(draw);
+})();
+</script>
+</body></html>
